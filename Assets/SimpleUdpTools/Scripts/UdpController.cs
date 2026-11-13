@@ -1,0 +1,176 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Events;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+
+[System.Serializable]
+public class StringEvent : UnityEvent<string> { }
+
+// UDP 接收器（全域唯一，切換場景時保留）
+// ESP32 以廣播方式送出搖桿資料，這裡在背景執行緒接收，再於主執行緒觸發事件
+public class UdpController : MonoBehaviour
+{
+    public short port = 1234;
+
+    // 可以在 Inspector 綁定的方法（string 參數）
+    public StringEvent OnDataReceived;
+    // 程式碼訂閱用（跨場景物件請用這個，不要綁 Inspector）
+    public static event Action<string> MessageReceived;
+
+    [Tooltip("超過這個秒數沒收到資料就視為斷線")]
+    public float connectionTimeout = 1f;
+
+    private IPEndPoint ipTargetPoint;
+    private IPEndPoint ipEndPoint;
+    private UdpClient udpClient;
+    private Thread receiveThread;
+    private string localIP;
+    private Queue<string> receivedMessages = new Queue<string>();
+    private object queueLock = new object();
+    private volatile bool running;
+
+    public static UdpController ins;
+    public static UdpController Instance => ins;
+
+    public float LastReceiveTime { get; private set; } = -999f;
+    public string LastMessage { get; private set; } = "";
+    public bool IsConnected => Time.unscaledTime - LastReceiveTime < connectionTimeout;
+
+    // 場景中沒有 UdpController 時自動建立一個（例如直接從關卡場景按 Play）
+    public static UdpController EnsureInstance()
+    {
+        if (ins != null) return ins;
+        var found = FindObjectOfType<UdpController>();
+        if (found != null) return found;
+        var go = new GameObject("UdpController");
+        return go.AddComponent<UdpController>();
+    }
+
+    void Awake()
+    {
+        if (ins != null && ins != this)
+        {
+            Destroy(gameObject);
+            return;
+        }
+        ins = this;
+        if (transform.parent == null) DontDestroyOnLoad(gameObject);
+    }
+
+    void Start()
+    {
+        if (ins != this) return;
+        try
+        {
+            ipTargetPoint = new IPEndPoint(IPAddress.Broadcast, port);
+            ipEndPoint = new IPEndPoint(IPAddress.Any, port);
+            udpClient = new UdpClient(ipEndPoint.Port);
+            udpClient.EnableBroadcast = true;
+            localIP = GetLocalIPAddress();
+            running = true;
+            receiveThread = new Thread(ReceiveData);
+            receiveThread.IsBackground = true;
+            receiveThread.Start();
+            Debug.Log($"UDP 開啟成功！監聽於 {localIP}:{port}");
+        }
+        catch (Exception e)
+        {
+            Debug.LogError($"UDP 開啟失敗（port {port}）：{e.Message}");
+        }
+    }
+
+    void Update()
+    {
+        // 在主執行緒觸發事件
+        lock (queueLock)
+        {
+            while (receivedMessages.Count > 0)
+            {
+                string msg = receivedMessages.Dequeue();
+                LastReceiveTime = Time.unscaledTime;
+                LastMessage = msg;
+                OnDataReceived?.Invoke(msg);
+                MessageReceived?.Invoke(msg);
+            }
+        }
+    }
+
+    void ReceiveData()
+    {
+        while (running)
+        {
+            try
+            {
+                IPEndPoint remote = new IPEndPoint(IPAddress.Any, 0);
+                byte[] receiveByte = udpClient.Receive(ref remote);
+                string receiveData = System.Text.Encoding.UTF8.GetString(receiveByte);
+                string senderIP = remote.Address.ToString();
+                if (localIP == senderIP) continue; //不處存自己的資料
+                // 把資料存到佇列，等 Update() 再觸發
+                lock (queueLock)
+                {
+                    // 只保留最新的幾筆，避免卡頓時堆積延遲
+                    while (receivedMessages.Count > 8) receivedMessages.Dequeue();
+                    receivedMessages.Enqueue(receiveData);
+                }
+            }
+            catch (SocketException)
+            {
+                if (!running) return;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+        }
+    }
+
+    public void SendUDPData(string tempData)
+    {
+        if (udpClient == null) return;
+        byte[] sendByte = System.Text.Encoding.UTF8.GetBytes(tempData);
+        udpClient.Send(sendByte, sendByte.Length, ipTargetPoint);
+    }
+
+    void CloseSocket()
+    {
+        running = false;
+        udpClient?.Close();
+        udpClient = null;
+    }
+
+    private void OnDestroy()
+    {
+        if (ins == this)
+        {
+            CloseSocket();
+            ins = null;
+        }
+    }
+
+    private void OnApplicationQuit()
+    {
+        CloseSocket();
+    }
+
+    private string GetLocalIPAddress()
+    {
+        try
+        {
+            var host = Dns.GetHostEntry(Dns.GetHostName());
+            foreach (var ip in host.AddressList)
+            {
+                if (ip.AddressFamily == AddressFamily.InterNetwork)
+                    return ip.ToString();
+            }
+            return "127.0.0.1";
+        }
+        catch
+        {
+            return "127.0.0.1";
+        }
+    }
+}
