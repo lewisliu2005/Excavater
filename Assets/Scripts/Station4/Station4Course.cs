@@ -18,7 +18,7 @@ public class Station4Course : StationCourse
 
     public SoilField Field { get; private set; }
 
-    float ZStrip => 3.2f * L;
+    public float ZStrip => 3.2f * L;
     public float ZTrench0 => ZStrip + 1.1f * U;
     public float ZTrench1 => ZTrench0 + 5f * U;
     float ZTop => ZTrench1 + 2f * U;
@@ -26,7 +26,8 @@ public class Station4Course : StationCourse
 
     public override Rect WorkRect => Rect.MinMaxRect(-1.1f * W, -2f * U, 2.1f * W, ZTop);
     public override Rect TestRect => Rect.MinMaxRect(WorkRect.xMin, ZStrip - 1.0f * L, WorkRect.xMax, WorkRect.yMax);
-    public Rect FieldRect => Rect.MinMaxRect(WorkRect.xMin, ZStrip, WorkRect.xMax, ZTop);
+    // 土石料網格：比禁止作業區再往停車格方向多 0.4L，挖溝前端時挖斗後半部也在網格內
+    public Rect FieldRect => Rect.MinMaxRect(WorkRect.xMin, ZStrip - 0.4f * L, WorkRect.xMax, ZTop);
     // 標準溝渠（挖斗寬 × 5m）
     public Rect TrenchRect => new Rect(trenchCenterX - bucketWidth * 0.5f, ZTrench0, bucketWidth, TrenchLength);
     // 挖溝區域（溝寬可多 tolerance）
@@ -38,6 +39,29 @@ public class Station4Course : StationCourse
         Rect.MinMaxRect(WorkRect.xMin, ZTrench1, WorkRect.xMax, ZTop),             // 溝後 2m
         Rect.MinMaxRect(WorkRect.xMin, ZTrench0, TrenchRect.xMin, ZTrench1),       // 溝左側
     };
+
+    // 可以挖到地面以下的範圍（場地本地座標）
+    public Rect DigLimitRect => Rect.MinMaxRect(TrenchZoneRect.xMin - 0.3f * U, ZTrench0 - 0.5f * U, TrenchZoneRect.xMax + 0.3f * U, ZTrench1 + 0.5f * U);
+
+    static Material depthMat;
+    static Material DepthMarkerMaterial()
+    {
+        if (depthMat != null) return depthMat;
+        var sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
+        depthMat = new Material(sh) { name = "DepthTarget" };
+        Color c = new Color(0.1f, 1f, 0.3f, 0.55f);
+        depthMat.SetColor("_BaseColor", c);
+        depthMat.color = c;
+        depthMat.SetFloat("_Surface", 1f);
+        depthMat.SetFloat("_Blend", 0f);
+        depthMat.SetOverrideTag("RenderType", "Transparent");
+        depthMat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+        depthMat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+        depthMat.SetInt("_ZWrite", 0);
+        depthMat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+        depthMat.renderQueue = 3000;
+        return depthMat;
+    }
 
     public float CellSize => Mathf.Clamp(tolerance * 0.5f, 0.08f, 0.2f);
 
@@ -76,6 +100,17 @@ public class Station4Course : StationCourse
 
         Field = CourseDraw.Soil(root, "TrenchField", field, 0f, CellSize, true, -depthTarget * 2.5f, soilMaterial);
         Field.SetHeights((x, z) => 0f);
+        // 地底隔離牆：只有溝渠（左右各留 0.3m、前後各留 0.5m）可以挖到地面以下，
+        //   挖斗不能在地底橫移穿到暫放區或禁止作業區
+        Rect digRect = DigLimitRect;
+        float deepest = -depthTarget * 2.5f;
+        Field.floorAt = local => digRect.Contains(local + FieldRect.min) ? deepest : 0f;
+
+        // 目標深度標示：溝底挖到合格深度時，會露出這片綠色半透明的板子
+        var marker = CourseDraw.Box(root, "DepthTarget", new Vector3(TrenchZoneRect.center.x, -(depthTarget - tolerance), TrenchZoneRect.center.y),
+                                    new Vector3(TrenchZoneRect.width, 0.02f, TrenchZoneRect.height), DepthMarkerMaterial());
+        marker.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        CourseDraw.Label(root, $"目標深度 {Mathf.RoundToInt(depthTarget / Mathf.Max(0.01f, unitsPerMeter) * 100f)} 公分\n挖到看見綠色底板即合格", new Vector2(TrenchRect.xMin - 2.2f * U, ZTrench0 + 2.5f * U), 0.03f * L, 0f, 0.03f);
 
         // 禁止作業區（打叉）
         foreach (var r in ForbiddenRects) DrawCrosses(root, r);

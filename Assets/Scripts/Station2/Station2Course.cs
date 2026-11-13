@@ -45,6 +45,24 @@ public class Station2Course : MonoBehaviour
     public Material pauseMaterial;
     public Material highlightMaterial;
     public GameObject conePrefab;
+
+    [Header("練習球池（在停車格左側，不列入第二站評分）")]
+    public bool practicePool = true;
+    public float poolSizeMeters = 4f;
+    public float poolFillMeters = 0.9f;
+    public float poolWallMeters = 1.1f;
+    public Material poolWallMaterial;
+    public SoilField PoolField { get; private set; }
+    public List<Collider> PoolWalls { get; } = new List<Collider>();
+    // 停車格左側、作業範圍外：機具停在停車格內向左迴旋就挖得到
+    public Rect PoolRect
+    {
+        get
+        {
+            float size = poolSizeMeters * U, gap = Mathf.Max(3.2f * U, 0.5f * W + 1.4f * U); // 上機體尾部迴旋半徑約 2.8m，不能掃到池壁
+            return new Rect(StallRect.center.x - gap - size, StallRect.center.y - size * 0.5f, size, size);
+        }
+    }
     [Tooltip("開始遊戲時依目前參數重新產生場地")]
     public bool rebuildOnStart = true;
 
@@ -325,7 +343,47 @@ public class Station2Course : MonoBehaviour
         PlaceCone(root, new Vector2(LaneWidth + r, ZStallTop));
         PlaceCone(root, new Vector2(-r, ZStallTop));
 
+        if (practicePool) BuildPool(root);
+
         SetHighlight(Zone.None);
+    }
+
+    // 練習球池：四面矮牆＋可挖的球（高度網格＋彩球外觀）
+    void BuildPool(Transform root)
+    {
+        PoolWalls.Clear();
+        Rect r = PoolRect;
+        float t = 0.15f * U, h = poolWallMeters * U;
+        void Wall(string name, Rect w)
+        {
+            var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.name = name;
+            go.transform.SetParent(root, false);
+            go.transform.localPosition = new Vector3(w.center.x, h * 0.5f, w.center.y);
+            go.transform.localScale = new Vector3(w.width, h, w.height);
+            SetMat(go, poolWallMaterial != null ? poolWallMaterial : markerMaterial);
+            PoolWalls.Add(go.GetComponent<Collider>());
+        }
+        Wall("PoolWall", new Rect(r.xMin - t, r.yMin - t, r.width + 2f * t, t));
+        Wall("PoolWall", new Rect(r.xMin - t, r.yMax, r.width + 2f * t, t));
+        Wall("PoolWall", new Rect(r.xMin - t, r.yMin, t, r.height));
+        Wall("PoolWall", new Rect(r.xMax, r.yMin, t, r.height));
+
+        var fieldGo = new GameObject("PoolBalls", typeof(MeshFilter), typeof(MeshRenderer));
+        fieldGo.transform.SetParent(root, false);
+        fieldGo.transform.localPosition = new Vector3(r.xMin, 0.01f, r.yMin);
+        PoolField = fieldGo.AddComponent<SoilField>();
+        PoolField.size = r.size;
+        PoolField.cellSize = Mathf.Max(0.15f, 0.08f * U);
+        PoolField.diggable = true;
+        PoolField.floorHeight = 0f;
+        PoolField.look = SoilParticles.Style.Balls;
+        PoolField.ballRadius = 0.12f * U;
+        fieldGo.GetComponent<MeshRenderer>().sharedMaterial = stallMaterial;
+        PoolField.EnsureInit();
+        float fill = poolFillMeters * U;
+        PoolField.SetHeights((x, z) => fill);
+        Label(root, "練習球池", new Vector2(r.center.x, r.yMax + 0.12f * L), 0.1f * L, 0f);
     }
 
     static void SetMat(GameObject go, Material m)

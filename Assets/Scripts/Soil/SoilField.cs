@@ -13,10 +13,23 @@ public class SoilField : MonoBehaviour
     public bool diggable = true;
     [Tooltip("最低可挖到的高度（相對本物件）")]
     public float floorHeight = -5f;
+    // 依位置決定最低可挖高度（本地 x、z → 相對本物件的高度）；設定後取代 floorHeight
+    //   例如第四站：只有溝渠範圍可以挖到地面以下，其餘地底就像一道看不見的牆
+    public System.Func<Vector2, float> floorAt;
+    public float FloorAtLocal(Vector2 local) => floorAt != null ? floorAt(local) : floorHeight;
     [Tooltip("更新網格外觀的最短間隔（秒）")]
     public float meshUpdateInterval = 0.06f;
     [Tooltip("沒有土石料時隱藏（例如空的卡車料斗）")]
     public bool hideWhenEmpty = false;
+    [Tooltip("外觀：Soil＝土面網格；Balls＝球池（表面畫成一顆顆彩球）")]
+    public SoilParticles.Style look = SoilParticles.Style.Soil;
+    [Tooltip("球池的球半徑")]
+    public float ballRadius = 0.3f;
+
+    // 場景中所有土石料網格（粒子落地時用來找土面）
+    public static readonly System.Collections.Generic.List<SoilField> All = new System.Collections.Generic.List<SoilField>();
+    void OnEnable() { if (!All.Contains(this)) All.Add(this); }
+    void OnDisable() { All.Remove(this); }
 
     int nx, nz;
     float[] h;
@@ -33,9 +46,12 @@ public class SoilField : MonoBehaviour
 
     public void EnsureInit()
     {
-        if (h != null) return;
-        nx = Mathf.Max(2, Mathf.RoundToInt(size.x / cellSize));
-        nz = Mathf.Max(2, Mathf.RoundToInt(size.y / cellSize));
+        // AddComponent 時 Awake 會先用預設尺寸初始化；之後改了 size／cellSize 要重新建立網格
+        int wantX = Mathf.Max(2, Mathf.RoundToInt(size.x / cellSize));
+        int wantZ = Mathf.Max(2, Mathf.RoundToInt(size.y / cellSize));
+        if (h != null && nx == wantX && nz == wantZ) return;
+        nx = wantX;
+        nz = wantZ;
         h = new float[nx * nz];
         BuildMesh();
     }
@@ -81,10 +97,10 @@ public class SoilField : MonoBehaviour
         return transform.position.y + GetCell(i, j);
     }
 
-    // 挖斗不可穿過的高度：可挖時為最低可挖高度，不可挖時為土面
+    // 挖斗不可穿過的高度：土石料本身擋不住挖斗（挖斗裝滿時會把土推開），只有底部（地基、料斗底板）會擋住
     public float HardSurfaceAt(Vector3 world, bool canDig)
     {
-        return (diggable && canDig) ? transform.position.y + floorHeight : SurfaceAt(world);
+        return transform.position.y + (diggable ? FloorAtLocal(ToLocal(world)) : 0f);
     }
 
     // 挖掘：bottomAt(世界 x, z) 回傳挖斗在該處的最低點（世界 Y，沒有則回傳 null），回傳挖走的體積
@@ -102,7 +118,7 @@ public class SoilField : MonoBehaviour
                 Vector3 w = transform.TransformPoint(new Vector3(c.x, 0f, c.y));
                 float? b = bottomAt(w.x, w.z);
                 if (!b.HasValue) continue;
-                float bottom = Mathf.Max(b.Value - baseY, floorHeight);
+                float bottom = Mathf.Max(b.Value - baseY, FloorAtLocal(c));
                 int k = j * nx + i;
                 if (h[k] <= bottom) continue;
                 float dv = (h[k] - bottom) * CellArea;
@@ -252,8 +268,50 @@ public class SoilField : MonoBehaviour
         if (dirty && Time.unscaledTime - lastMeshUpdate >= meshUpdateInterval) UpdateMesh();
     }
 
+    void Update()
+    {
+        if (look == SoilParticles.Style.Balls) DrawBalls();
+    }
+
+    // ===== 球池外觀：在土面上排一層彩球（往下再一層，從側面看有厚度） =====
+    readonly System.Collections.Generic.List<Matrix4x4>[] ballBatches = new System.Collections.Generic.List<Matrix4x4>[4];
+    bool ballsDirty = true;
+
+    void DrawBalls()
+    {
+        var sp = SoilParticles.EnsureInstance();
+        if (ballsDirty)
+        {
+            ballsDirty = false;
+            for (int c = 0; c < 4; c++) { if (ballBatches[c] == null) ballBatches[c] = new System.Collections.Generic.List<Matrix4x4>(); ballBatches[c].Clear(); }
+            float step = ballRadius * 1.9f;
+            Vector3 sc = Vector3.one * ballRadius * 2f;
+            int row = 0;
+            for (float z = ballRadius; z < nz * cellSize - ballRadius * 0.5f; z += step * 0.87f, row++)
+                for (float x = ballRadius + (row % 2) * step * 0.5f; x < nx * cellSize - ballRadius * 0.5f; x += step)
+                {
+                    LocalToCell(new Vector2(x, z), out int i, out int j);
+                    float top = GetCell(i, j);
+                    if (top < ballRadius * 0.5f) continue;
+                    for (int layer = 0; layer < 2; layer++)
+                    {
+                        float y = top - ballRadius * (0.35f + layer * 1.6f);
+                        if (y < ballRadius * 0.6f) break;
+                        float ox = layer == 1 ? step * 0.5f : 0f;
+                        Vector3 w = transform.TransformPoint(new Vector3(x + ox, y, z + ox * 0.5f));
+                        int c = (int)((Mathf.Abs(x * 7.13f + z * 3.71f + layer * 1.7f) * 10f)) % 4;
+                        ballBatches[c].Add(Matrix4x4.TRS(w, Quaternion.identity, sc));
+                    }
+                }
+        }
+        for (int c = 0; c < 4; c++)
+            if (ballBatches[c] != null && ballBatches[c].Count > 0)
+                SoilParticles.DrawBatch(sp.SphereMesh, sp.MaterialFor(SoilParticles.Style.Balls, c), ballBatches[c]);
+    }
+
     void UpdateMesh()
     {
+        ballsDirty = true;
         if (mesh == null) return;
         lastMeshUpdate = Time.unscaledTime;
         dirty = false;

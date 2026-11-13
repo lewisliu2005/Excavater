@@ -31,7 +31,9 @@ public class Station4Exam : ExamBase
     [Tooltip("溝深標準 = 挖斗銷到挖斗齒距離 × 此比例")]
     public float depthFromBucketLength = 0.75f;
     [Tooltip("迴旋速度超過此值（度/秒）且挖斗貼著土面，視為掃把式迴旋整平")]
-    public float sweepSwingRate = 6f;
+    public float sweepSwingRate = 10f;
+    [Tooltip("挖斗貼著土面連續橫掃超過此距離（公尺）才算掃把式整平（微調位置不算）")]
+    public float sweepDistanceMeters = 2f;
 
     protected override StationCourse Course => course;
     protected override string Title => "第四站　挖溝回填整平作業";
@@ -45,7 +47,8 @@ public class Station4Exam : ExamBase
     bool forbiddenDig, earlyBackfill, misplacedWarned, sweeping;
     int sweepCount;
     float misplacedVolume;
-    float lastSwing, measureIdle, swingSampleTime, sweepTime, calmTime, earlyVolume;
+    float lastSwing, measureIdle, swingSampleTime, sweepTime, calmTime, earlyVolume, sweepDist;
+    Vector3 lastSweepPos;
 
     protected override void Start()
     {
@@ -71,6 +74,7 @@ public class Station4Exam : ExamBase
                 if (d > best) { best = d; bw = box[k]; }
             }
         }
+        if (excavator.modelUnitsPerMeter > 0f) ub = excavator.modelUnitsPerMeter; // 真實比例模型
         depth = Vector3.Distance(excavator.BucketPin, excavator.BucketTeeth) * depthFromBucketLength;
         // 溝的中心線：挖斗在機具左右方向的位置
         trenchX = excavator.transform.InverseTransformPoint(excavator.BucketPin).x - excavator.transform.InverseTransformPoint(excavator.FootprintCenter).x;
@@ -111,6 +115,14 @@ public class Station4Exam : ExamBase
         Say("s4go", "前進至挖溝區前停車，挖掘五公尺長的溝渠，掘出的土石方放在右側暫放區。", true);
     }
 
+    // 深度是否合格：合格／還差幾公分／過深
+    string DepthMark(float depth)
+    {
+        float diff = depth - course.depthTarget;
+        if (Mathf.Abs(diff) <= tol) return "<color=#5CFF7A>(合格)</color>";
+        return diff < 0f ? $"<color=#FFB347>(差{Cm(-diff)})</color>" : $"<color=#FF5C5C>(過深{Cm(diff)})</color>";
+    }
+
     string Cm(float units) => Mathf.RoundToInt(units / ub * 100f) + "";
     string M(float units) => (units / course.unitsPerMeter).ToString("0.00");
 
@@ -118,7 +130,8 @@ public class Station4Exam : ExamBase
     {
         if (phase != Phase.Working) return;
         Vector2 p = course.ToLocal(pos);
-        if (!forbiddenDig && course.InForbidden(p) && !Grow(course.TrenchZoneRect, tol).Contains(p))
+        bool outside = course.InForbidden(p) || p.y < course.ZStrip;
+        if (!forbiddenDig && outside && !Grow(course.TrenchZoneRect, tol).Contains(p))
         {
             forbiddenDig = true;
             AddEvent("違規", "在禁止作業區域挖掘");
@@ -164,11 +177,19 @@ public class Station4Exam : ExamBase
             lastSwing = yaw;
             float dt = now - swingSampleTime;
             swingSampleTime = now;
-            bool inField = course.FieldRect.Contains(course.ToLocal(soil.BucketCenter));
-            bool sweep = rate > sweepSwingRate && soil.OnSoilSurface && inField;
+            // 只在回填整平階段判定；挖溝時在溝裡微調迴旋不算。挖斗必須貼著地面（不是在溝裡），
+            //   而且要連續橫掃一段距離才算
+            Vector3 bc = soil.BucketCenter;
+            Vector2 local = course.ToLocal(bc);
+            bool inField = course.FieldRect.Contains(local);
+            bool nearGround = course.HeightAt(local) > -course.depthTarget * 0.3f;
+            bool sweep = measure.done && rate > sweepSwingRate && soil.OnSoilSurface && inField && nearGround;
+            Vector3 step = bc - lastSweepPos; step.y = 0f;
+            lastSweepPos = bc;
+            sweepDist = sweep ? sweepDist + step.magnitude : 0f;
             sweepTime = sweep ? sweepTime + dt : 0f;
             calmTime = sweep ? 0f : calmTime + dt;
-            if (sweepTime >= 0.4f && !sweeping)
+            if (sweepTime >= 0.6f && sweepDist >= sweepDistanceMeters * course.unitsPerMeter && !sweeping)
             {
                 sweeping = true;
                 sweepCount++;
@@ -185,7 +206,10 @@ public class Station4Exam : ExamBase
         {
             hud.SetInstruction($"挖溝：長 5m、寬＝挖斗寬、深 {Cm(course.depthTarget)} 公分\n土石方放右側暫放區，完成後挖斗著地放在暫放區");
             var d = live.depth;
-            hud.SetStatus($"深度 1m:{Cm(d[0])} 2m:{Cm(d[1])} 3m:{Cm(d[2])} 4m:{Cm(d[3])} 公分　長 {M(live.length)}m　寬 {Cm(live.width[1])}cm　挖斗 {Mathf.RoundToInt(soil.Fill * 100f)}%");
+            var sb = new StringBuilder($"深度（目標 {Cm(course.depthTarget)}±{Cm(tol)}）");
+            for (int k = 0; k < 4; k++) sb.Append($"  {k + 1}m:{Cm(d[k])}{DepthMark(d[k])}");
+            sb.Append($"\n長{M(live.length)}/5.00m　寬 {Cm(live.width[1])}cm　挖斗 {Mathf.RoundToInt(soil.Fill * 100f)}%");
+            hud.SetStatus(sb.ToString());
 
             // 挖斗空著、著地放在暫放區內，停 1 秒 → 量測
             bool armsIdle = true;

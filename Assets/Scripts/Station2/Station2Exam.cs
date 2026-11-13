@@ -64,7 +64,9 @@ public class Station2Exam : MonoBehaviour
     public float groundTolerance = 0.12f;
     public float tiltDangerAngle = 6f;
     [Tooltip("挖斗以超過此速度（Unity 單位/秒）撞擊地面視為危險動作")]
-    public float bucketImpactSpeed = 2.5f;
+    public float bucketImpactSpeed = 4f;
+    [Tooltip("是否判定「挖斗大力觸地」（手臂全速放下就會觸發，預設關閉）")]
+    public bool detectBucketImpact = false;
     public float stopGraceTime = 1f;
     public float postureGraceTime = 1.5f;
     public float stickFoldTolerance = 10f;
@@ -137,8 +139,22 @@ public class Station2Exam : MonoBehaviour
 
         TrafficCone.Hit += OnConeHit;
 
+        // 練習球池：挖斗可以挖球、倒球；碰到池壁會停住
+        if (course.PoolField != null)
+        {
+            poolSoil = gameObject.AddComponent<BucketSoil>();
+            poolSoil.excavator = excavator;
+            poolSoil.fields.Add(course.PoolField);
+            excavator.Obstacles.AddRange(course.PoolWalls);
+        }
+
         StartCoroutine(Run());
     }
+
+    BucketSoil poolSoil;
+
+    // 挖斗在練習球池上方時，觸地、拖地等不扣分
+    bool BucketOverPool => poolSoil != null && course.PoolRect.Contains(course.ToLocal(poolSoil.BucketCenter));
 
     void OnDestroy()
     {
@@ -172,6 +188,7 @@ public class Station2Exam : MonoBehaviour
         PlaceInStall();
         yield return new WaitForSeconds(0.5f);
         yield return Calibrate();
+        if (poolSoil != null) poolSoil.CalibrateOpening();
         PlaceInStall();
         yield return new WaitForSeconds(0.3f);
         hud.ShowOverlay(null);
@@ -215,6 +232,7 @@ public class Station2Exam : MonoBehaviour
     // ----- 自動調整成行駛姿態，同時找出各關節「收起」的方向 -----
     IEnumerator Calibrate()
     {
+        yield return excavator.LiftClear(1.5f);
         yield return FoldJoint(Part.Stick, () => Vector3.Distance(excavator.BoomPivot, excavator.BucketPin), stickCal);
         yield return FoldJoint(Part.Bucket, () => Vector3.Distance(excavator.StickPivot, excavator.BucketTeeth), bucketCal);
         yield return AlignBoom();
@@ -274,6 +292,14 @@ public class Station2Exam : MonoBehaviour
             err = excavator.TrackTopY - excavator.BucketPin.y;
             if (Mathf.Abs(err) < 0.05f * u) break;
             excavator.SetJointOverride(Part.Boom, Mathf.Clamp(err / (0.5f * u), -1f, 1f) * speed * k);
+            yield return new WaitForFixedUpdate();
+        }
+        excavator.SetJointOverride(Part.Boom, 0f);
+        // 挖斗若還貼著地面，再抬高一點（離地約 0.3 公尺）
+        float minClear = 0.3f * u;
+        for (float t = 0f; t < 3f && excavator.BucketClearance < minClear; t += Time.fixedDeltaTime)
+        {
+            excavator.SetJointOverride(Part.Boom, speed * 0.5f * k);
             yield return new WaitForFixedUpdate();
         }
         excavator.SetJointOverride(Part.Boom, 0f);
@@ -483,7 +509,7 @@ public class Station2Exam : MonoBehaviour
         }
 
         // 挖臂、挖斗觸地（最後放下挖斗時除外）
-        if (step < Step.LowerBucket || phase == Phase.Boarding)
+        if ((step < Step.LowerBucket || phase == Phase.Boarding) && !BucketOverPool)
         {
             bool touch = LowestGap < groundTolerance;
             if (touch && !touching)
@@ -504,7 +530,7 @@ public class Station2Exam : MonoBehaviour
 
         // 挖斗大力撞擊地面（危險動作，全程檢查）
         bool grounded = BucketGap < groundTolerance;
-        if (grounded && !bucketGrounded && -excavator.BucketVelocity.y > bucketImpactSpeed)
+        if (detectBucketImpact && grounded && !bucketGrounded && !BucketOverPool && -excavator.BucketVelocity.y > bucketImpactSpeed)
         {
             shakeCount++;
             AddEvent("危險動作", "挖斗大力撞擊地面，車身晃動");

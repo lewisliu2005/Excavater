@@ -1,0 +1,51 @@
+{
+ "pivots": {
+  "Upper": [
+   0.0,
+   0.04378056526184082,
+   0.0
+  ],
+  "Boom": [
+   -0.039200618863105774,
+   -0.18980920314788818,
+   1.815891146659851
+  ],
+  "Stick": [
+   -0.03920060396194458,
+   -5.358932018280029,
+   3.974022150039673
+  ],
+  "Bucket": [
+   -0.03920057415962219,
+   -5.744503974914551,
+   1.1714284420013428
+  ]
+ },
+ "limits_rad": {
+  "Boom": [
+   -1.0471975803375244,
+   0.7853981852531433
+  ],
+  "Stick": [
+   -2.094395160675049,
+   0.0
+  ],
+  "Bucket": [
+   -2.0071287155151367,
+   0.0
+  ]
+ },
+ "aims": {
+  "AIM_Cylinder.049__Plane.025": "Plane.025",
+  "AIM_Cylinder.047__Plane.024": "Plane.024",
+  "AIM_Cylinder.044__Plane.024": "Plane.024",
+  "AIM_Cylinder.017__Cylinder.013": "Cylinder.013",
+  "AIM_Cylinder.012__Plane.029": "Plane.029",
+  "AIM_Cylinder.010__Plane.027": "Plane.027",
+  "AIM_Cylinder.009__Plane.025": "Plane.025",
+  "AIM_Cylinder.008__Cylinder.013": "Cylinder.013",
+  "AIM_Cylinder.007__Cylinder.015": "Cylinder.015",
+  "AIM_Cylinder.005__Plane.024": "Plane.024"
+ },
+ "tris": 140983
+}

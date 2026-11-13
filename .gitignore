@@ -49,3 +49,10 @@ desktop.ini
 
 # 本機 Claude Code 設定（個人用）
 .claude/
+
+# 原始模型下載檔（太大，不上傳；轉換腳本在 Tools/export_cat323d.py）
+/*.rar
+/*.blend
+/*.blend1
+/formats/
+/textures/

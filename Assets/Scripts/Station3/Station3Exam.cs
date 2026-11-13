@@ -49,6 +49,7 @@ public class Station3Exam : ExamBase
             float cap = box.x * box.y * box.z * 0.45f;
             u = Mathf.Clamp(Mathf.Pow(cap / bucketVolumeM3, 1f / 3f), 1f, 4f);
         }
+        if (excavator.modelUnitsPerMeter > 0f) u = excavator.modelUnitsPerMeter; // 真實比例模型
         // 卡車高度：依手臂能把挖斗舉到多高來決定（真實尺寸：側板頂 2.2m、護頂約 3.2m）
         float ground = excavator.GroundY, maxPin = float.NegativeInfinity;
         excavator.SampleArmPoses(14, (pin, teeth) => maxPin = Mathf.Max(maxPin, pin.y - ground));

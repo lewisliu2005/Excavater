@@ -165,14 +165,16 @@ public static class YiBiTools
     {
         var scene = EditorSceneManager.OpenScene(scenePath);
         GameObject excavator = null;
+        // 先刪掉舊的場地、測驗流程（依型別與名稱，避免重複）
+        var remove = new List<GameObject>();
+        foreach (var root in scene.GetRootGameObjects())
+            if (root.name == "GameHud" || root.name == courseName || root.name == examName ||
+                root.GetComponentInChildren<TCourse>(true) != null || root.GetComponentInChildren<TExam>(true) != null)
+                remove.Add(root);
+        foreach (var r in remove) Object.DestroyImmediate(r);
         foreach (var root in scene.GetRootGameObjects())
         {
             if (root.GetComponent<ExcavatorController>() != null) { excavator = root; continue; }
-            if (root.name == "GameHud" || root.GetComponent<TCourse>() != null || root.GetComponent<TExam>() != null)
-            {
-                Object.DestroyImmediate(root);
-                continue;
-            }
             string n = root.name;
             if (n.StartsWith("場地圖") || n == "Plane" || n == "scene" || n == "SpherePoolManager" || n == "WallManager" || n == "solid")
                 root.SetActive(false);
@@ -202,8 +204,55 @@ public static class YiBiTools
 
         var light = GameObject.Find("Directional Light");
         if (light != null) light.transform.rotation = Quaternion.Euler(50f, lightYaw, 0f);
+        ApplySceneLighting();
+        EnsureDustMaterial();
         EditorSceneManager.MarkSceneDirty(scene);
         EditorSceneManager.SaveScene(scene);
+    }
+
+    [MenuItem("一臂之力/建立塵土特效材質")]
+    public static void EnsureDustMaterial()
+    {
+        const string folder = "Assets/Resources/YiBi";
+        Directory.CreateDirectory(folder);
+        string texPath = folder + "/SoilDust.png";
+        if (!File.Exists(texPath))
+        {
+            File.WriteAllBytes(texPath, SoilDust.SoftCircle().EncodeToPNG());
+            AssetDatabase.ImportAsset(texPath);
+            var ti = (TextureImporter)AssetImporter.GetAtPath(texPath);
+            ti.alphaIsTransparency = true;
+            ti.mipmapEnabled = false;
+            ti.wrapMode = TextureWrapMode.Clamp;
+            ti.SaveAndReimport();
+        }
+        string matPath = folder + "/SoilDust.mat";
+        var m = AssetDatabase.LoadAssetAtPath<Material>(matPath);
+        if (m == null)
+        {
+            m = new Material(Shader.Find("Universal Render Pipeline/Particles/Unlit"));
+            AssetDatabase.CreateAsset(m, matPath);
+        }
+        m.SetFloat("_Surface", 1f);
+        m.SetFloat("_Blend", 0f);
+        m.SetOverrideTag("RenderType", "Transparent");
+        m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+        m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+        m.SetInt("_ZWrite", 0);
+        m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+        m.renderQueue = 3000;
+        m.SetTexture("_BaseMap", AssetDatabase.LoadAssetAtPath<Texture2D>(texPath));
+        EditorUtility.SetDirty(m);
+        AssetDatabase.SaveAssets();
+    }
+
+    // 環境光：背光面不要全黑
+    public static void ApplySceneLighting()
+    {
+        RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+        RenderSettings.ambientSkyColor = new Color(0.62f, 0.66f, 0.72f);
+        RenderSettings.ambientEquatorColor = new Color(0.48f, 0.47f, 0.45f);
+        RenderSettings.ambientGroundColor = new Color(0.3f, 0.28f, 0.25f);
     }
 
     public static void AssignStationAssets(StationCourse c)

@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -43,6 +44,10 @@ public class ExcavatorController : MonoBehaviour
     public JointChannel bucket = new JointChannel { direction = -1f, maxSpeed = 70f };
     [Tooltip("由程式直接轉動關節（建議開啟）")]
     public bool kinematicArms = true;
+    [Tooltip("模型比例：1 公尺 = 幾個 Unity 單位（0 表示模型不是真實比例，由挖斗大小推算）")]
+    public float modelUnitsPerMeter = 0f;
+    [Tooltip("挖斗平斗容量（立方公尺），模型為真實比例時使用")]
+    public float bucketCapacityM3 = 0.75f;
 
     [Header("履帶")]
     public Animator leftTrack;
@@ -134,7 +139,7 @@ public class ExcavatorController : MonoBehaviour
     float trackBottomLocalY;
     float trackTopLocalY;
     Vector3 teethLocal;   // 挖斗齒在挖斗座標系的位置
-    float swingYawOffset;
+    Vector3 swingRefLocal = Vector3.forward; // 上機體座標系中「朝前」的水平方向（模型軸向不同也能算迴旋角）
     Transform eye;
     readonly List<Collider> bucketColliders = new List<Collider>();
     readonly List<Collider> armColliders = new List<Collider>();
@@ -161,12 +166,12 @@ public class ExcavatorController : MonoBehaviour
         }
         if (lockBodyTilt) rb.constraints |= RigidbodyConstraints.FreezeRotationX | RigidbodyConstraints.FreezeRotationZ;
 
-        // 手臂不和自己的履帶產生物理碰撞（改用重疊偵測），避免把車身推走
-        var moving = new List<Collider>(armColliders);
-        moving.AddRange(bucketColliders);
-        foreach (var a in moving)
-            foreach (var t in trackColliders)
-                Physics.IgnoreCollision(a, t, true);
+        // 挖土機自己的零件之間不產生物理碰撞（手臂碰履帶改用重疊偵測），避免把車身推走
+        var mine = GetComponentsInChildren<Collider>(true);
+        for (int i = 0; i < mine.Length; i++)
+            for (int k = i + 1; k < mine.Length; k++)
+                if (mine[i].attachedRigidbody != mine[k].attachedRigidbody)
+                    Physics.IgnoreCollision(mine[i], mine[k], true);
 
         if (!kinematicArms)
         {
@@ -219,8 +224,8 @@ public class ExcavatorController : MonoBehaviour
         foreach (var j in joints)
         {
             string n = j.name.ToLower();
-            if (n.Contains("bigarm")) { if (boom.joint == null) boom.joint = j; }
-            else if (n.Contains("smallarm")) { if (stick.joint == null) stick.joint = j; }
+            if (n.Contains("bigarm") || n == "boom") { if (boom.joint == null) boom.joint = j; }
+            else if (n.Contains("smallarm") || n == "stick") { if (stick.joint == null) stick.joint = j; }
             else if (n.Contains("bucket")) { if (bucket.joint == null) bucket.joint = j; }
             else if (swing.joint == null) swing.joint = j;
         }
@@ -289,7 +294,9 @@ public class ExcavatorController : MonoBehaviour
         foreach (var j in new[] { boom.joint, stick.joint })
         {
             if (j == null) continue;
-            foreach (var col in j.GetComponents<Collider>()) if (!col.isTrigger) armColliders.Add(col);
+            // 這個關節底下（不含下一節手臂）的碰撞體
+            foreach (var col in j.GetComponentsInChildren<Collider>(true))
+                if (!col.isTrigger && col.GetComponentInParent<jointcontrol>(true) == j) armColliders.Add(col);
         }
 
         if (swing.joint != null)
@@ -316,7 +323,7 @@ public class ExcavatorController : MonoBehaviour
         }
 
         if (swing.joint != null)
-            swingYawOffset = Vector3.SignedAngle(Flat(transform.forward), Flat(swing.joint.transform.forward), Vector3.up);
+            swingRefLocal = swing.joint.transform.InverseTransformDirection(Flat(transform.forward));
     }
 
     // 碰撞體的外緣點（MeshCollider 取模型在各方向最外側的頂點，其餘取外框 8 個角）
@@ -533,12 +540,32 @@ public class ExcavatorController : MonoBehaviour
         bool blockedByGround = clearAfter < -0.01f && clearAfter < clearBefore - 1e-4f;
         bool blockedByTrack = !trackBefore && ArmOverlapsTrack();
         Collider obstacle = (Obstacles.Count > 0 && obstacleBefore == null) ? OverlappingObstacle(includeUpper) : null;
+        // 挖斗或小臂在溝底／地面轉動被擋住時：大臂自動微抬讓挖斗沿著地面滑動（實機是挖斗頂住地面、大臂浮起），不會卡死
+        if (blockedByGround && !blockedByTrack && obstacle == null && (ch == stick || ch == bucket) && LiftBoomToClear(clearBefore))
+            blockedByGround = false;
         if (blockedByGround || blockedByTrack || obstacle != null)
         {
             SetAngle(ch, old);
             LastBlockReason = blockedByGround ? $"{ch.joint.name} 碰到地面（{clearAfter:0.00}）" : blockedByTrack ? $"{ch.joint.name} 碰到履帶" : $"{ch.joint.name} 碰到 {obstacle.name}";
             if (obstacle != null) ObstacleHit?.Invoke(obstacle);
         }
+    }
+
+    // 大臂往上抬一點點，直到手臂與挖斗不再陷入地面（最多 3 度）；成功回傳 true
+    bool LiftBoomToClear(float clearBefore)
+    {
+        if (boom == null || boom.joint == null) return false;
+        float old = boom.angle, up = Mathf.Sign(keyboardBoomUpSign * boom.direction);
+        for (int k = 1; k <= 12; k++)
+        {
+            float target = old + up * 0.25f * k;
+            if (boom.useLimits && (target < boom.minAngle || target > boom.maxAngle)) break;
+            SetAngle(boom, target);
+            float c = Mathf.Min(Clearance(bucketColliders), Clearance(armColliders));
+            if (c >= -0.01f || c >= clearBefore - 1e-4f) return true;
+        }
+        SetAngle(boom, old);
+        return false;
     }
 
     // 手臂、挖斗（與上機體）是否和障礙物重疊
@@ -621,6 +648,27 @@ public class ExcavatorController : MonoBehaviour
         return false;
     }
 
+    // 自動擺姿態前，先把大臂抬到挖斗與手臂離地 targetClearance 以上（靜止姿勢挖斗可能貼地）
+    public IEnumerator LiftClear(float targetClearance)
+    {
+        float Clear() => Mathf.Min(BucketClearance, ArmClearance);
+        if (Clear() >= targetClearance || boom.joint == null) yield break;
+        float sp = GetMaxSpeed(Part.Boom), dir = 0f;
+        foreach (float s in new[] { 1f, -1f })
+        {
+            float before = Clear();
+            SetJointOverride(Part.Boom, s * sp);
+            yield return new WaitForSeconds(0.25f);
+            SetJointOverride(Part.Boom, 0f);
+            yield return new WaitForFixedUpdate();
+            if (Clear() > before + 0.02f) { dir = s; break; }
+        }
+        if (dir == 0f) yield break;
+        SetJointOverride(Part.Boom, dir * sp);
+        for (float t = 0f; t < 4f && Clear() < targetClearance; t += Time.fixedDeltaTime) yield return new WaitForFixedUpdate();
+        SetJointOverride(Part.Boom, 0f);
+    }
+
     // 程式控制關節（null 表示交還給操作員）
     public void SetJointOverride(Part p, float? velocity) { overrides[p] = velocity; }
     public void ClearOverrides() { overrides.Clear(); }
@@ -631,8 +679,8 @@ public class ExcavatorController : MonoBehaviour
         get
         {
             if (swing.joint == null) return 0f;
-            float a = Vector3.SignedAngle(Flat(transform.forward), Flat(swing.joint.transform.forward), Vector3.up);
-            return Mathf.DeltaAngle(swingYawOffset, a);
+            Vector3 now = swing.joint.transform.TransformDirection(swingRefLocal);
+            return Vector3.SignedAngle(Flat(transform.forward), Flat(now), Vector3.up);
         }
     }
 

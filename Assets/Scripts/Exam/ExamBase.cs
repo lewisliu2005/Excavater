@@ -66,6 +66,8 @@ public abstract class ExamBase : MonoBehaviour
     public float machineUnitsPerMeter = 2.5f;
     [Tooltip("挖斗以超過此速度（Unity 單位/秒）撞擊地面視為危險動作")]
     public float bucketImpactSpeed = 4f;
+    [Tooltip("是否判定「挖斗大力觸地」（手臂全速放下就會觸發，預設關閉）")]
+    public bool detectBucketImpact = false;
 
     protected ExamHud hud;
     protected VoiceGuide voice;
@@ -199,6 +201,7 @@ public abstract class ExamBase : MonoBehaviour
     // 自動調整成行駛姿態，同時找出各關節「收起」的方向
     IEnumerator Calibrate()
     {
+        yield return excavator.LiftClear(1.5f);
         yield return FoldJoint(Part.Stick, () => Vector3.Distance(excavator.BoomPivot, excavator.BucketPin), stickCal);
         yield return FoldJoint(Part.Bucket, () => Vector3.Distance(excavator.StickPivot, excavator.BucketTeeth), bucketCal);
         yield return AlignBoom();
@@ -257,6 +260,14 @@ public abstract class ExamBase : MonoBehaviour
             err = excavator.TrackTopY - excavator.BucketPin.y;
             if (Mathf.Abs(err) < 0.05f * u) break;
             excavator.SetJointOverride(Part.Boom, Mathf.Clamp(err / (0.5f * u), -1f, 1f) * speed * k);
+            yield return new WaitForFixedUpdate();
+        }
+        excavator.SetJointOverride(Part.Boom, 0f);
+        // 挖斗若還貼著地面，再抬高一點（離地約 0.3 公尺）
+        float minClear = 0.3f * u;
+        for (float t = 0f; t < 3f && excavator.BucketClearance < minClear; t += Time.fixedDeltaTime)
+        {
+            excavator.SetJointOverride(Part.Boom, speed * 0.5f * k);
             yield return new WaitForFixedUpdate();
         }
         excavator.SetJointOverride(Part.Boom, 0f);
@@ -401,7 +412,8 @@ public abstract class ExamBase : MonoBehaviour
 
         // 挖斗大力撞擊地面
         bool grounded = excavator.BucketClearance < groundTolerance;
-        if (grounded && !bucketGrounded && -excavator.BucketVelocity.y > bucketImpactSpeed)
+        bool overSoil = soil != null && soil.OverSoil;
+        if (detectBucketImpact && grounded && !bucketGrounded && !overSoil && -excavator.BucketVelocity.y > bucketImpactSpeed)
         {
             impactCount++;
             AddEvent("危險動作", "挖斗大力撞擊地面");

@@ -26,7 +26,8 @@ public class Station3Course : StationCourse
     {
         get
         {
-            Vector2 c = new Vector2(-3.6f * U, PileRect.yMin - 0.75f * U);
+            // 料斗右緣距機具中心線：半車寬 + 迴旋半徑餘裕 3m
+            Vector2 c = new Vector2(-(0.5f * W + 3f * U + 1.25f * U), PileRect.yMin - 0.75f * U);
             return new Rect(c.x - 1.25f * U, c.y - 2f * U, 2.5f * U, 4f * U);
         }
     }

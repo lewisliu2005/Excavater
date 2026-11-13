@@ -1,7 +1,8 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-// 挖斗與土石料：挖斗伸進土裡會把土裝進挖斗，挖斗張開（齒朝下）時把土倒出來
+// 挖斗與土石料：挖斗伸進土裡會把土裝進挖斗，挖斗張開時把土倒出來
+//   挖起時噴出小土塊、挖斗裡看得到土塊（或球池的彩球）、倒出時一顆顆掉下，落地後融入土面（SoilParticles）
 // 要在 ExcavatorController 轉動關節之後才執行
 [DefaultExecutionOrder(100)]
 public class BucketSoil : MonoBehaviour
@@ -10,13 +11,15 @@ public class BucketSoil : MonoBehaviour
     public List<SoilField> fields = new List<SoilField>();
     [Tooltip("平斗容量佔挖斗外框體積的比例")]
     public float capacityFraction = 0.45f;
-    [Tooltip("挖斗從收斗位置張開超過此角度（度）開始倒土")]
-    public float pourStartAngle = 32f;
-    [Tooltip("張開到此角度（度）時以最快速度倒土")]
-    public float pourFullAngle = 50f;
+    [Tooltip("挖斗齒尖與「垂直向下」的夾角（往機身那側為正）小於此角度時開始掉土")]
+    public float pourStartTilt = 40f;
+    [Tooltip("齒尖轉到垂直向下再往外此角度（負值）時，挖斗完全倒空")]
+    public float pourEmptyTilt = -15f;
     [Tooltip("倒完一整斗所需時間（秒）")]
     public float pourTime = 0.7f;
     public Material soilMaterial;
+    [Tooltip("挖斗裡最多顯示幾顆土塊／彩球")]
+    public int maxVisibleInBucket = 45;
 
     public float Capacity { get; private set; } = 1f;
     public float Load { get; private set; }
@@ -25,17 +28,24 @@ public class BucketSoil : MonoBehaviour
     public bool InSoil { get; private set; }       // 挖斗底部低於可挖的土面（插在土裡）
     public bool OnSoilSurface { get; private set; } // 挖斗貼著土面（含土裡）
     public Vector3 BucketCenter { get; private set; }
+    // 挖斗正下方有土石料網格（土堆、球池、溝）
+    public bool OverSoil { get; private set; }
 
     // 挖到土：(網格, 體積, 位置)
     public event System.Action<SoilField, float, Vector3> Dug;
     // 倒出土：(落在哪個網格（沒有則為 null）, 體積, 落點)
     public event System.Action<SoilField, float, Vector3> Poured;
 
-    Vector3 boxC, boxS, worldSize;
+    Vector3 boxC, boxS;
     float curlAngle;           // 挖斗收斗時的關節角度
     bool curlCalibrated;
     bool hasBox;
-    Transform visual;
+    SoilParticles.Style loadStyle = SoilParticles.Style.Soil;
+    float ballRadius = 0.3f, clodRadius = 0.22f;
+    float pourCarry, digCarry;
+    Vector3[] contentPoints;          // 挖斗內土塊的位置（挖斗座標系，由下往上排序）
+    Quaternion[] contentRots;
+    readonly List<Matrix4x4>[] contentBatches = new List<Matrix4x4>[4];
 
     void Start()
     {
@@ -43,19 +53,37 @@ public class BucketSoil : MonoBehaviour
         hasBox = excavator != null && excavator.GetBucketLocalBox(out boxC, out boxS);
         if (!hasBox) { enabled = false; return; }
         Vector3 ws = excavator.BucketWorldSize;
-        worldSize = ws;
-        Capacity = Mathf.Max(0.01f, ws.x * ws.y * ws.z * capacityFraction);
+        Capacity = excavator.modelUnitsPerMeter > 0f
+            ? excavator.bucketCapacityM3 * Mathf.Pow(excavator.modelUnitsPerMeter, 3f)   // 真實比例模型：直接用挖斗容量
+            : Mathf.Max(0.01f, ws.x * ws.y * ws.z * capacityFraction);                    // 否則依挖斗外框推算
         excavator.GroundHeightAt = GroundAt;
+        float u = excavator.modelUnitsPerMeter > 0f ? excavator.modelUnitsPerMeter : 2.5f;
+        clodRadius = 0.09f * u;
+        for (int i = 0; i < contentBatches.Length; i++) contentBatches[i] = new List<Matrix4x4>();
+        SoilParticles.EnsureInstance();
+        BuildContentPoints(excavator.BucketTransform.InverseTransformDirection(Vector3.up));
+    }
 
-        // 挖斗裡的土（依裝載量縮放）
-        var go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        go.name = "BucketLoad";
-        Destroy(go.GetComponent<Collider>());
-        go.transform.SetParent(excavator.BucketTransform, false);
-        go.transform.localPosition = boxC;
-        if (soilMaterial != null) go.GetComponent<Renderer>().sharedMaterial = soilMaterial;
-        visual = go.transform;
-        visual.gameObject.SetActive(false);
+    // 挖斗內土塊的排列：在挖斗外框內隨機取點，依「朝上」方向由低到高排序（裝得越多，堆得越高）
+    void BuildContentPoints(Vector3 upLocal)
+    {
+        upLocal = upLocal.normalized;
+        var rng = new System.Random(7);
+        var pts = new List<Vector3>();
+        Vector3 absUp = new Vector3(Mathf.Abs(upLocal.x), Mathf.Abs(upLocal.y), Mathf.Abs(upLocal.z));
+        float ext = Vector3.Dot(boxS * 0.5f, absUp);
+        for (int tries = 0; tries < 2000 && pts.Count < maxVisibleInBucket; tries++)
+        {
+            Vector3 r = new Vector3((float)rng.NextDouble() - 0.5f, (float)rng.NextDouble() - 0.5f, (float)rng.NextDouble() - 0.5f);
+            Vector3 p = boxC + Vector3.Scale(r, boxS * 0.7f);
+            float h = Vector3.Dot(p - boxC, upLocal);
+            if (h > ext * 0.25f) continue; // 不超出斗口
+            pts.Add(p);
+        }
+        pts.Sort((a, b) => Vector3.Dot(a - boxC, upLocal).CompareTo(Vector3.Dot(b - boxC, upLocal)));
+        contentPoints = pts.ToArray();
+        contentRots = new Quaternion[contentPoints.Length];
+        for (int i = 0; i < contentRots.Length; i++) contentRots[i] = Quaternion.Euler(rng.Next(360), rng.Next(360), rng.Next(360));
     }
 
     void OnDestroy()
@@ -69,6 +97,19 @@ public class BucketSoil : MonoBehaviour
         if (excavator == null) return;
         curlAngle = excavator.GetJointAngle(ExcavatorController.Part.Bucket);
         curlCalibrated = true;
+        // 收斗時朝上的方向就是斗口方向，用來排列挖斗內的土塊
+        BuildContentPoints(excavator.BucketTransform.InverseTransformDirection(Vector3.up));
+    }
+
+    // 挖斗齒尖方向與垂直向下的夾角（度）：往機身那側為正，往外（卸料）為負，範圍 -180～180
+    public float TeethTilt { get; private set; } = 180f;
+    float ComputeTeethTilt()
+    {
+        Vector3 pin = excavator.BucketPin, t = excavator.BucketTeeth - pin;
+        Vector3 back = excavator.transform.position - pin; back.y = 0f;
+        if (back.sqrMagnitude < 1e-6f) back = -excavator.transform.forward;
+        back.Normalize();
+        return Mathf.Atan2(Vector3.Dot(t, back), -t.y) * Mathf.Rad2Deg;
     }
 
     // 挖斗從收斗位置張開的角度（度）
@@ -148,6 +189,8 @@ public class BucketSoil : MonoBehaviour
         BucketCenter = wb.center;
         float surface = SurfaceUnder(wb.center);
         InSoil = wb.min.y < DiggableSurfaceUnder(wb.center) - 0.02f;
+        OverSoil = false;
+        foreach (var f in fields) if (f != null && f.Contains(wb.center)) OverSoil = true;
         OnSoilSurface = wb.min.y < surface + 0.15f;
 
         // 挖掘
@@ -160,18 +203,39 @@ public class BucketSoil : MonoBehaviour
                 float v = f.Carve(BottomAt, wb, room);
                 if (v <= 0f) continue;
                 Load += v; room -= v;
+                loadStyle = f.look;
+                if (f.look == SoilParticles.Style.Balls) ballRadius = f.ballRadius;
+                EmitDigClods(v, wb, f);
                 Dug?.Invoke(f, v, wb.center);
                 if (room <= 1e-4f) break;
             }
         }
 
-        // 倒土：挖斗離開土面且張開（卸料）
-        float open = OpenAngle;
-        IsPouring = false;
-        if (Load > 1e-4f && curlCalibrated && open > pourStartAngle && !InSoil)
+        // 挖斗已滿又壓進土裡：被推開的土從挖斗上方溢出、掉回土面
+        if (Load >= Capacity - 1e-4f)
         {
-            float k = Mathf.Clamp01((open - pourStartAngle) / Mathf.Max(1f, pourFullAngle - pourStartAngle));
-            float amount = Mathf.Min(Load, Capacity / pourTime * Mathf.Max(0.25f, k) * dt);
+            foreach (var f in fields)
+            {
+                if (f == null || !f.diggable) continue;
+                float pushed = f.Carve(BottomAt, wb, Capacity * 0.08f);
+                if (pushed > 0f) EmitOverflow(pushed, wb, f.look);
+            }
+        }
+
+        // 倒土：依挖斗在世界中的實際傾角決定還裝得住多少，多出來的就掉出去
+        //   齒尖朝機身水平（斗口朝上）→ 全部裝得住；齒尖離垂直向下剩 pourStartTilt 度 → 開始掉；
+        //   轉過垂直向下 |pourEmptyTilt| 度 → 全部倒空
+        TeethTilt = ComputeTeethTilt();
+        // 斗口朝向與正上方的夾角：往機身（卸料方向）為正。齒尖離垂直剩 pourStartTilt 度時，斗口傾斜 90-pourStartTilt 度
+        float mouth = Mathf.DeltaAngle(0f, 90f - TeethTilt);
+        float keep = mouth >= 0f
+            ? Mathf.InverseLerp(90f - pourEmptyTilt, 90f - pourStartTilt, mouth)   // 卸料方向：照規定 40 度開始掉
+            : Mathf.InverseLerp(130f, 80f, -mouth);                                 // 收斗過頭（斗口朝前）：較寬鬆
+        float hold = Mathf.SmoothStep(0f, 1f, keep) * Capacity;
+        IsPouring = false;
+        if (Load > hold + 1e-4f && !InSoil)
+        {
+            float amount = Mathf.Min(Load - hold, Capacity / pourTime * dt);
             Load -= amount;
             IsPouring = true;
             Vector3 drop = new Vector3(wb.center.x, 0f, wb.center.z);
@@ -183,18 +247,92 @@ public class BucketSoil : MonoBehaviour
                 float s = f.SurfaceAt(drop);
                 if (s > top) { top = s; target = f; }
             }
-            if (target != null) target.Deposit(drop, Mathf.Max(0.3f, Mathf.Min(worldSize.x, worldSize.z) * 0.45f), amount);
+            // 土石料變成粒子掉下去，落地後才融入土面
+            EmitPour(amount, wb, Load <= 1e-4f);
             Poured?.Invoke(target, amount, drop);
         }
         if (Load < 1e-4f) Load = 0f;
+    }
 
-        // 挖斗裡的土
-        if (visual != null)
+    float ParticleRadius => loadStyle == SoilParticles.Style.Balls ? ballRadius : clodRadius;
+    float ParticleVolume { get { float r = ParticleRadius; return 4.18879f * r * r * r * 1.6f; } }
+
+    void EmitPour(float amount, Bounds wb, bool last)
+    {
+        var sp = SoilParticles.Instance;
+        if (sp == null) return;
+        pourCarry += amount;
+        float vp = ParticleVolume;
+        int n = 0;
+        while ((pourCarry >= vp || (last && pourCarry > 1e-4f)) && n < 8)
         {
-            bool show = Fill > 0.02f;
-            if (visual.gameObject.activeSelf != show) visual.gameObject.SetActive(show);
-            if (show) visual.localScale = boxS * 0.8f * Mathf.Pow(Mathf.Clamp01(Fill), 1f / 3f);
+            float vol = Mathf.Min(vp, pourCarry);
+            pourCarry -= vol;
+            Vector3 pos = new Vector3(wb.center.x + Random.Range(-0.3f, 0.3f) * wb.size.x, wb.min.y + Random.Range(0.15f, 0.45f) * wb.size.y, wb.center.z + Random.Range(-0.3f, 0.3f) * wb.size.z);
+            Vector3 vel = new Vector3(Random.Range(-0.6f, 0.6f), Random.Range(-1f, 0.3f), Random.Range(-0.6f, 0.6f));
+            sp.Emit(pos, vel, ParticleRadius * Random.Range(0.85f, 1.15f), vol, loadStyle);
+            n++;
         }
+    }
+
+    float overflowCarry;
+    void EmitOverflow(float volume, Bounds wb, SoilParticles.Style style)
+    {
+        var sp = SoilParticles.Instance;
+        if (sp == null) return;
+        overflowCarry += volume;
+        float vp = ParticleVolume;
+        int n = 0;
+        while (overflowCarry > 1e-4f && n < 6)
+        {
+            float vol = Mathf.Min(vp, overflowCarry);
+            overflowCarry -= vol;
+            Vector3 pos = new Vector3(wb.center.x + Random.Range(-0.4f, 0.4f) * wb.size.x, wb.max.y, wb.center.z + Random.Range(-0.4f, 0.4f) * wb.size.z);
+            Vector3 vel = new Vector3(Random.Range(-1.5f, 1.5f), Random.Range(0.5f, 2f), Random.Range(-1.5f, 1.5f));
+            sp.Emit(pos, vel, ParticleRadius * Random.Range(0.8f, 1.1f), vol, style);
+            n++;
+        }
+    }
+
+    // 挖掘時從切口噴出一些小土塊（只是外觀，不帶體積）
+    void EmitDigClods(float dugVolume, Bounds wb, SoilField f)
+    {
+        var sp = SoilParticles.Instance;
+        if (sp == null) return;
+        digCarry += dugVolume;
+        float every = Capacity * 0.02f;
+        int n = 0;
+        if (f.look == SoilParticles.Style.Soil && digCarry > every) SoilDust.Puff(wb.center - Vector3.up * wb.extents.y * 0.6f, 3, false);
+        while (digCarry >= every && n < 3)
+        {
+            digCarry -= every;
+            Vector3 pos = new Vector3(wb.center.x + Random.Range(-0.45f, 0.45f) * wb.size.x, 0f, wb.center.z + Random.Range(-0.45f, 0.45f) * wb.size.z);
+            pos.y = f.SurfaceAt(pos) + ParticleRadius;
+            Vector3 vel = new Vector3(Random.Range(-1.2f, 1.2f), Random.Range(1.5f, 3.5f), Random.Range(-1.2f, 1.2f));
+            sp.Emit(pos, vel, ParticleRadius * Random.Range(0.6f, 1f), 0f, f.look);
+            n++;
+        }
+    }
+
+    // 挖斗裡的土塊／彩球（依裝載量顯示，由低往高堆）
+    void Update()
+    {
+        if (!hasBox || contentPoints == null || contentPoints.Length == 0 || Fill < 0.02f) return;
+        var sp = SoilParticles.Instance;
+        if (sp == null) return;
+        Transform bt = excavator.BucketTransform;
+        int count = Mathf.Clamp(Mathf.RoundToInt(Fill * contentPoints.Length), 1, contentPoints.Length);
+        foreach (var b in contentBatches) b.Clear();
+        bool balls = loadStyle == SoilParticles.Style.Balls;
+        float r = ParticleRadius * (balls ? 1f : 1.6f);
+        int colors = sp.ColorCount(loadStyle);
+        for (int i = 0; i < count; i++)
+        {
+            Vector3 sc = balls ? Vector3.one * r * 2f : new Vector3(2.2f, 1.4f, 2f) * r;
+            contentBatches[i % colors].Add(Matrix4x4.TRS(bt.TransformPoint(contentPoints[i]), bt.rotation * contentRots[i], sc));
+        }
+        for (int c = 0; c < colors; c++)
+            if (contentBatches[c].Count > 0) SoilParticles.DrawBatch(sp.SphereMesh, sp.MaterialFor(loadStyle, c), contentBatches[c]);
     }
 
     // 測驗重新開始時清空挖斗
