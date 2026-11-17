@@ -344,7 +344,8 @@ public static class CatExcavatorBuilder
         ctrl.idleSound = oc.idleSound;
         ctrl.armDeadLow = oc.armDeadLow; ctrl.armDeadHigh = oc.armDeadHigh;
         ctrl.armFullLow = oc.armFullLow; ctrl.armFullHigh = oc.armFullHigh;
-        ctrl.trackCenter = oc.trackCenter; ctrl.trackDeadZone = oc.trackDeadZone; ctrl.trackRange = oc.trackRange;
+        ctrl.trackForwardStart = oc.trackForwardStart; ctrl.trackBackwardStart = oc.trackBackwardStart;
+        ctrl.trackForwardFull = oc.trackForwardFull; ctrl.trackBackwardFull = oc.trackBackwardFull;
         ctrl.swing.maxSpeed = oc.swing.maxSpeed; ctrl.boom.maxSpeed = oc.boom.maxSpeed;
         ctrl.stick.maxSpeed = oc.stick.maxSpeed; ctrl.bucket.maxSpeed = oc.bucket.maxSpeed;
     }

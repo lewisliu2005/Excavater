@@ -62,11 +62,15 @@ public class SoilParticles : MonoBehaviour
 
     static Material[] MakeMats(Color[] colors, float smooth)
     {
-        var shader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+        // 用 Resources 裡開啟 GPU Instancing 的材質當樣板：
+        // 建置時 Unity 只保留「有材質用到」的 shader 版本，純 Shader.Find 產生的材質在手機上會畫不出來
+        var template = Resources.Load<Material>("YiBi/BallInstanced");
+        var shader = template == null ? (Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard")) : null;
         var mats = new Material[colors.Length];
         for (int i = 0; i < colors.Length; i++)
         {
-            mats[i] = new Material(shader) { enableInstancing = true };
+            mats[i] = template != null ? new Material(template) : new Material(shader);
+            mats[i].enableInstancing = true;
             mats[i].SetColor("_BaseColor", colors[i]);
             mats[i].color = colors[i];
             mats[i].SetFloat("_Smoothness", smooth);

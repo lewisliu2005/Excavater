@@ -4,7 +4,8 @@ using UnityEngine;
 
 // 挖土機控制：接收 ESP32 的 UDP 資料，控制履帶行走與四個關節
 // 資料格式（逗號分隔 6 個數值）：L,R,小臂,迴旋,大臂,挖斗
-//   L / R ：左右履帶（0~4095，中心 2048）
+//   L / R ：左右履帶踏板（0~4095）。trackBackwardStart ~ trackForwardStart（預設 1800~2100）不動，
+//           超過 2100 前進、低於 1800 後退，離越遠越快
 //   其餘   ：armDeadLow ~ armDeadHigh（預設 1000~2000）為不動區，超出越多速度越快
 // 鍵盤（電腦測試用，按鍵說明見 KeyboardHelp）：
 //   行駛：↑↓ 前進後退、←→ 原地轉向；Q/A 左履帶前進後退、E/D 右履帶前進後退
@@ -52,16 +53,28 @@ public class ExcavatorController : MonoBehaviour
     [Header("履帶")]
     public Animator leftTrack;
     public Animator rightTrack;
-    public float maxTravelSpeed = 5f;      // 最大行駛速度
-    public float maxTurnRate = 30f;        // 原地轉向最大角速度（度/秒）
-    public float acceleration = 4f;        // 加速度
-    public float deceleration = 10f;       // 放開踏板時的減速度
-    public float turnAcceleration = 90f;
+    [Tooltip("最大行駛速度（Unity 單位/秒）：踏板踩到底時的前進／後退速度，覺得太慢就調大")]
+    [Range(0.5f, 30f)] public float maxTravelSpeed = 5f;
+    [Tooltip("踏板剛超出不動區時就有的速度比例（0 = 從 0 慢慢加；0.3 = 一踩就有 30% 速度）")]
+    [Range(0f, 1f)] public float trackMinSpeedFraction = 0.3f;
+    [Tooltip("原地轉向最大角速度（度/秒）")]
+    [Range(5f, 180f)] public float maxTurnRate = 30f;
+    [Tooltip("加速度（Unity 單位/秒²）：數值越大，踩下踏板越快達到目標速度")]
+    [Range(0.5f, 50f)] public float acceleration = 4f;
+    [Tooltip("放開踏板時的減速度（Unity 單位/秒²）")]
+    [Range(0.5f, 50f)] public float deceleration = 10f;
+    [Tooltip("轉向加速度（度/秒²）")]
+    [Range(10f, 720f)] public float turnAcceleration = 90f;
 
     [Header("輸入設定：履帶（L / R）")]
-    public float trackCenter = 2048f;
-    public float trackRange = 2048f;
-    public float trackDeadZone = 200f;
+    [Tooltip("踏板數值超過這個值開始前進（踏板放開時約 1900~2000）")]
+    public float trackForwardStart = 2100f;
+    [Tooltip("踏板數值低於這個值開始後退")]
+    public float trackBackwardStart = 1800f;
+    [Tooltip("數值達到這個值時為最大前進速度")]
+    public float trackForwardFull = 4095f;
+    [Tooltip("數值降到這個值時為最大後退速度")]
+    public float trackBackwardFull = 0f;
     public bool invertLeftTrack = false;
     public bool invertRightTrack = false;
 
@@ -122,7 +135,7 @@ public class ExcavatorController : MonoBehaviour
     // 手臂與上機體不可穿過的物體（例如卡車），碰到時停住並觸發 ObstacleHit
     public readonly List<Collider> Obstacles = new List<Collider>();
     public event System.Action<Collider> ObstacleHit;
-    public float[] LastRawValues { get; } = { 2048, 2048, 1500, 1500, 1500, 1500 };
+    public float[] LastRawValues { get; } = { 1950, 1950, 1500, 1500, 1500, 1500 };
     public Rigidbody Body => rb;
 
     Rigidbody rb;
@@ -401,10 +414,11 @@ public class ExcavatorController : MonoBehaviour
 
     float TrackAxis(float raw, bool invert)
     {
-        float v = raw - trackCenter;
-        if (Mathf.Abs(v) < trackDeadZone) return 0f;
-        float t = (Mathf.Abs(v) - trackDeadZone) / Mathf.Max(1f, trackRange - trackDeadZone);
-        float a = Mathf.Sign(v) * Mathf.Clamp01(t);
+        float a = 0f;
+        if (raw > trackForwardStart)
+            a = Mathf.Lerp(trackMinSpeedFraction, 1f, Mathf.Clamp01((raw - trackForwardStart) / Mathf.Max(1f, trackForwardFull - trackForwardStart)));
+        else if (raw < trackBackwardStart)
+            a = -Mathf.Lerp(trackMinSpeedFraction, 1f, Mathf.Clamp01((trackBackwardStart - raw) / Mathf.Max(1f, trackBackwardStart - trackBackwardFull)));
         return invert ? -a : a;
     }
 

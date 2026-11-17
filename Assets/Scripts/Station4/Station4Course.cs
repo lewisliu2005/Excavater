@@ -47,6 +47,9 @@ public class Station4Course : StationCourse
     static Material DepthMarkerMaterial()
     {
         if (depthMat != null) return depthMat;
+        // 手機版：URP/Unlit 沒有其他材質使用，建置時會被刪掉，所以用 Resources 裡的材質
+        var res = Resources.Load<Material>("YiBi/DepthTarget");
+        if (res != null) { depthMat = new Material(res) { name = "DepthTarget" }; return depthMat; }
         var sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
         depthMat = new Material(sh) { name = "DepthTarget" };
         Color c = new Color(0.1f, 1f, 0.3f, 0.55f);

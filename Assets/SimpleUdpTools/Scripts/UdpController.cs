@@ -31,6 +31,11 @@ public class UdpController : MonoBehaviour
     private Queue<string> receivedMessages = new Queue<string>();
     private object queueLock = new object();
     private volatile bool running;
+#if UNITY_ANDROID && !UNITY_EDITOR
+    // Android 預設會丟掉 Wi-Fi 廣播封包（省電），要取得 MulticastLock 才收得到 ESP32 的廣播
+    // 需要 CHANGE_WIFI_MULTICAST_STATE 權限（已寫在 Assets/Plugins/Android/AndroidManifest.xml）
+    private AndroidJavaObject multicastLock;
+#endif
 
     public static UdpController ins;
     public static UdpController Instance => ins;
@@ -63,6 +68,7 @@ public class UdpController : MonoBehaviour
     void Start()
     {
         if (ins != this) return;
+        AcquireMulticastLock();
         try
         {
             ipTargetPoint = new IPEndPoint(IPAddress.Broadcast, port);
@@ -140,6 +146,43 @@ public class UdpController : MonoBehaviour
         running = false;
         udpClient?.Close();
         udpClient = null;
+        ReleaseMulticastLock();
+    }
+
+    void AcquireMulticastLock()
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        try
+        {
+            using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+            using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
+            using (var context = activity.Call<AndroidJavaObject>("getApplicationContext"))
+            using (var wifi = context.Call<AndroidJavaObject>("getSystemService", "wifi"))
+            {
+                multicastLock = wifi.Call<AndroidJavaObject>("createMulticastLock", "UdpController");
+                multicastLock.Call("setReferenceCounted", false);
+                multicastLock.Call("acquire");
+            }
+            Debug.Log("UDP：已取得 Android MulticastLock，可接收廣播封包");
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning($"UDP：取得 MulticastLock 失敗，可能收不到廣播封包：{e.Message}");
+        }
+#endif
+    }
+
+    void ReleaseMulticastLock()
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        try
+        {
+            if (multicastLock != null && multicastLock.Call<bool>("isHeld")) multicastLock.Call("release");
+        }
+        catch (Exception) { }
+        multicastLock?.Dispose();
+        multicastLock = null;
+#endif
     }
 
     private void OnDestroy()
